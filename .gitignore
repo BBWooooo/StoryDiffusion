@@ -93,6 +93,7 @@ venv.bak/
 images/.ipynb_checkpoints/
 results/
 .vscode/settings.json
+.vs/
 fonts/agency.ttf
 fonts/calibri.ttf
 data/
