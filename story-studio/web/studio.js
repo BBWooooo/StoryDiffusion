@@ -74,12 +74,13 @@ function addParameter(container, { name, label, min, max, step, value, hint, ran
   update();
 }
 
+const STORY_LIMITS = Object.freeze({ minScenes: 4, maxScenes: 6 });
 const beforeLayout = [
   { name: "attention32", label: "配对注意力 · 32 × 32", min: 0, max: 1, step: .1, value: .5 },
   { name: "attention64", label: "配对注意力 · 64 × 64", min: 0, max: 1, step: .1, value: .5 },
   { name: "identity", label: "身份图像数量", min: 1, max: 4, step: 1, value: 2 },
   { name: "seed", label: "随机种子", min: -1, max: 2147483647, step: 1, value: 42, random: true },
-  { name: "steps", label: "采样步数", min: 20, max: 100, step: 1, value: 20 },
+  { name: "steps", label: "采样步数", min: 20, max: 100, step: 1, value: 35 },
   { name: "height", label: "图像高度", min: 256, max: 1024, step: 32, value: 768 },
   { name: "width", label: "图像宽度", min: 256, max: 1024, step: 32, value: 768 }
 ];
@@ -122,9 +123,12 @@ function validateStory(data) {
   if (characters.length !== 1 || tags.some(tag => !tag)) {
     throw new Error("请用「[角色名] 外观描述」定义且只定义一个主角。");
   }
-  if (lines.length < identity || lines.length > 20 || tags.some(tag =>
-    lines.filter(line => line.split("#")[0].includes("[" + tag + "]")).length < identity)) {
-    throw new Error("请输入最多 20 行分镜，每个角色至少在所设参考帧数的分镜中出现。");
+  if (lines.length < STORY_LIMITS.minScenes || lines.length > STORY_LIMITS.maxScenes) {
+    throw new Error("故事需要 4–6 幅分镜，每行代表一幅。");
+  }
+  if (tags.some(tag => lines.filter(line =>
+    line.split("#")[0].includes("[" + tag + "]")).length < identity)) {
+    throw new Error("主角在分镜中出现的次数不能少于角色身份参考帧数。");
   }
   if (lines.slice(0, identity).some(line => line.split("#")[0].includes("[NC]"))) {
     throw new Error("前 " + identity + " 幅作为参考帧，不能使用 [NC]。");
