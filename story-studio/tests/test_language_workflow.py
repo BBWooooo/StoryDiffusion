@@ -6,7 +6,13 @@ from types import SimpleNamespace
 STUDIO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(STUDIO_ROOT))
 
-from language_backends import DeepSeekStoryboardBackend, MockLanguageBackend  # noqa: E402
+from language_backends import (  # noqa: E402
+    DeepSeekPromptBackend,
+    DeepSeekStoryboardBackend,
+    MockLanguageBackend,
+    NO_CHARACTER_PLACEHOLDER,
+    PROTAGONIST_PLACEHOLDER,
+)
 from language_contract import (  # noqa: E402
     CHARACTER_TOKEN,
     parse_prompt_request,
@@ -38,6 +44,32 @@ def deepseek_response(scene_count=5):
     import json
 
     content = json.dumps({"scenes": scenes(scene_count)}, ensure_ascii=False)
+    return SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=content)
+    )])
+
+
+def deepseek_prompt_response(scene_values):
+    import json
+
+    content = json.dumps({
+        "character_prompt_en": (
+            f"{PROTAGONIST_PLACEHOLDER} a young woman with short black hair, "
+            "wearing a yellow hooded raincoat"
+        ),
+        "scenes": [
+            {
+                "scene_id": scene["scene_id"],
+                "index": scene["index"],
+                "prompt_en": (
+                    f"{NO_CHARACTER_PLACEHOLDER} a quiet forest stream, wide shot, soft daylight"
+                    if scene["caption_zh"].startswith("[NC]")
+                    else f"{PROTAGONIST_PLACEHOLDER} walking through a forest, wide shot, soft daylight"
+                ),
+            }
+            for scene in scene_values
+        ],
+    }, ensure_ascii=False)
     return SimpleNamespace(choices=[SimpleNamespace(
         message=SimpleNamespace(content=content)
     )])
@@ -116,6 +148,64 @@ class LanguageWorkflowTests(unittest.TestCase):
             "protagonist": protagonist(),
         })
         self.assertEqual(len(backend.create_storyboard(request)), 4)
+        self.assertEqual(len(client.recorded_completions.calls), 2)
+
+    def test_deepseek_prompts_preserve_order_and_protect_character_name(self):
+        source_scenes = scenes(4)
+        client = fake_client(deepseek_prompt_response(source_scenes))
+        backend = DeepSeekPromptBackend("test-key", client=client)
+        request = parse_prompt_request({
+            "source_story": "小雨走进森林。",
+            "protagonist": protagonist(),
+            "scenes": source_scenes,
+            "reference_mode": False,
+        })
+        result = backend.convert_prompts(request)
+        self.assertTrue(result["character_prompt_en"].startswith("[Protagonist] "))
+        self.assertNotIn("img", result["character_prompt_en"])
+        self.assertEqual(
+            [item["caption_zh"] for item in result["scenes"]],
+            [item["caption_zh"] for item in source_scenes],
+        )
+        self.assertTrue(all(
+            item["prompt_en"].startswith("[Protagonist] ")
+            for item in result["scenes"]
+        ))
+        sent_payload = client.recorded_completions.calls[0]["messages"][1]["content"]
+        self.assertNotIn("小雨", sent_payload)
+        self.assertIn(PROTAGONIST_PLACEHOLDER, sent_payload)
+
+    def test_deepseek_prompts_preserve_nc_and_add_reference_trigger(self):
+        source_scenes = scenes(4)
+        source_scenes[3]["caption_zh"] = "[NC] 空旷的森林里洒满夕阳。"
+        client = fake_client(deepseek_prompt_response(source_scenes))
+        backend = DeepSeekPromptBackend("test-key", client=client)
+        request = parse_prompt_request({
+            "source_story": "测试故事",
+            "protagonist": protagonist(),
+            "scenes": source_scenes,
+            "reference_mode": True,
+        })
+        result = backend.convert_prompts(request)
+        self.assertTrue(result["scenes"][3]["prompt_en"].startswith("[NC] "))
+        self.assertIn("person img,", result["character_prompt_en"])
+
+    def test_deepseek_prompts_retry_when_scene_order_changes(self):
+        source_scenes = scenes(4)
+        invalid = deepseek_prompt_response(source_scenes)
+        import json
+
+        invalid_payload = json.loads(invalid.choices[0].message.content)
+        invalid_payload["scenes"][0]["scene_id"] = "scene-2"
+        invalid.choices[0].message.content = json.dumps(invalid_payload)
+        client = fake_client(invalid, deepseek_prompt_response(source_scenes))
+        backend = DeepSeekPromptBackend("test-key", client=client, retries=1)
+        request = parse_prompt_request({
+            "source_story": "测试故事",
+            "protagonist": protagonist(),
+            "scenes": source_scenes,
+        })
+        self.assertEqual(len(backend.convert_prompts(request)["scenes"]), 4)
         self.assertEqual(len(client.recorded_completions.calls), 2)
 
     def test_prompt_contract_rejects_a_second_character_tag(self):

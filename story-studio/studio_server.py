@@ -14,7 +14,11 @@ from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
 from generation_backends import GradioGenerationBackend, MockGenerationBackend
-from language_backends import DeepSeekStoryboardBackend, MockLanguageBackend
+from language_backends import (
+    DeepSeekPromptBackend,
+    DeepSeekStoryboardBackend,
+    MockLanguageBackend,
+)
 from language_contract import (
     parse_prompt_request,
     parse_storyboard_request,
@@ -195,8 +199,14 @@ def _build_storyboard_backend(options):
 
 
 def _build_prompt_backend(options):
-    # English conversion intentionally stays mocked in the current milestone.
-    return MockLanguageBackend(delay=options.mock_language_delay)
+    if options.prompt_backend == "mock":
+        return MockLanguageBackend(delay=options.mock_language_delay)
+    return DeepSeekPromptBackend(
+        api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+        base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+        timeout=options.deepseek_timeout,
+    )
 
 
 if __name__ == "__main__":
@@ -222,13 +232,20 @@ if __name__ == "__main__":
         default=os.getenv("STORYBOARD_BACKEND", "mock"),
         help="Use mock or DeepSeek for Chinese storyboard creation.",
     )
+    cli.add_argument(
+        "--prompt-backend",
+        choices=("mock", "deepseek"),
+        default=os.getenv("PROMPT_BACKEND", "mock"),
+        help="Use mock or DeepSeek for English prompt conversion.",
+    )
     cli.add_argument("--mock-language-delay", type=float, default=0.15)
     cli.add_argument("--deepseek-timeout", type=float, default=45.0)
     options = cli.parse_args()
     try:
         storyboard_backend = _build_storyboard_backend(options)
+        prompt_backend = _build_prompt_backend(options)
     except (ImportError, ValueError) as error:
         cli.error(str(error))
     uvicorn.run(make_app(
-        _build_backend(options), storyboard_backend, _build_prompt_backend(options)
+        _build_backend(options), storyboard_backend, prompt_backend
     ), host=options.host, port=options.port)

@@ -15,6 +15,9 @@ from language_contract import (
 )
 from story_contract import MAX_SCENES, MIN_SCENES
 
+PROTAGONIST_PLACEHOLDER = "__PROTAGONIST__"
+NO_CHARACTER_PLACEHOLDER = "__NO_CHARACTER__"
+
 
 class MockLanguageBackend:
     """Return deterministic contract-valid data without calling an LLM."""
@@ -69,10 +72,8 @@ class MockLanguageBackend:
         })
 
 
-class DeepSeekStoryboardBackend:
-    """Create Chinese storyboards with DeepSeek's OpenAI-compatible API."""
-
-    name = "deepseek"
+class _DeepSeekJsonBackend:
+    """Shared DeepSeek client setup and strict JSON request handling."""
 
     def __init__(
         self,
@@ -98,6 +99,37 @@ class DeepSeekStoryboardBackend:
                 max_retries=0,
             )
         self.client = client
+
+    def _request_json(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int,
+        temperature: float,
+    ) -> Dict[str, Any]:
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            response_format={"type": "json_object"},
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        content = response.choices[0].message.content
+        if not content or not content.strip():
+            raise ValueError("DeepSeek 返回了空的 JSON 内容。")
+        payload = json.loads(content)
+        if not isinstance(payload, dict):
+            raise ValueError("DeepSeek 返回内容必须是 JSON 对象。")
+        return payload
+
+
+class DeepSeekStoryboardBackend(_DeepSeekJsonBackend):
+    """Create Chinese storyboards with DeepSeek's OpenAI-compatible API."""
+
+    name = "deepseek"
 
     @staticmethod
     def _system_prompt(request: StoryboardRequest) -> str:
@@ -140,24 +172,153 @@ JSON 输出格式示例：
         last_error = None
         for _attempt in range(self.retries + 1):
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": self._system_prompt(request)},
-                        {"role": "user", "content": self._user_prompt(request)},
-                    ],
-                    response_format={"type": "json_object"},
+                payload = self._request_json(
+                    self._system_prompt(request),
+                    self._user_prompt(request),
                     max_tokens=1800,
                     temperature=0.4,
                 )
-                content = response.choices[0].message.content
-                if not content or not content.strip():
-                    raise ValueError("DeepSeek 返回了空的 JSON 内容。")
-                payload = json.loads(content)
-                if not isinstance(payload, dict) or "scenes" not in payload:
+                if "scenes" not in payload:
                     raise ValueError("DeepSeek 返回结果缺少 scenes 数组。")
                 scenes = validate_storyboard_result(request, payload["scenes"])
                 return list(scenes)
             except Exception as error:
                 last_error = error
         raise RuntimeError("DeepSeek 未返回有效的中文分镜。") from last_error
+
+
+class DeepSeekPromptBackend(_DeepSeekJsonBackend):
+    """Convert edited Chinese scenes into StoryDiffusion English prompts."""
+
+    name = "deepseek"
+
+    @staticmethod
+    def _protect_text(text: str, display_name: str) -> str:
+        protected = text.replace(f"[{display_name}]", PROTAGONIST_PLACEHOLDER)
+        protected = protected.replace("[NC]", NO_CHARACTER_PLACEHOLDER)
+        return protected.replace(display_name, PROTAGONIST_PLACEHOLDER)
+
+    @staticmethod
+    def _system_prompt() -> str:
+        return f"""
+You convert a Chinese single-protagonist storyboard into concise English image prompts for StoryDiffusion.
+
+Rules:
+1. Return only valid JSON. Do not return Markdown, code fences, or explanations.
+2. Keep exactly the same scene count, scene_id values, indexes, and order as the input.
+3. Translate visual content faithfully. Do not add, remove, merge, split, or reorder story events.
+4. Translate the fixed character appearance into character_prompt_en. Do not add scene actions to it.
+5. Every prompt must describe observable action, setting, composition, camera view, and lighting in natural English.
+6. Do not output Chinese, dialogue, captions, negative prompts, model parameters, or artist names.
+7. Never invent or translate a character name. Preserve {PROTAGONIST_PLACEHOLDER} exactly.
+8. Preserve {NO_CHARACTER_PLACEHOLDER} exactly for environment-only scenes.
+9. character_prompt_en must begin with "{PROTAGONIST_PLACEHOLDER} ".
+10. Each prompt_en must begin with the same placeholder used by its input scene.
+11. Use each placeholder exactly once, at the beginning of its prompt.
+
+JSON output format:
+{{
+  "character_prompt_en": "{PROTAGONIST_PLACEHOLDER} a young woman with short black hair, wearing a yellow hooded raincoat",
+  "scenes": [
+    {{"scene_id": "scene-1", "index": 1, "prompt_en": "{PROTAGONIST_PLACEHOLDER} walking into a sunlit forest, wide shot, soft morning light"}},
+    {{"scene_id": "scene-2", "index": 2, "prompt_en": "{NO_CHARACTER_PLACEHOLDER} a quiet forest stream beneath tall trees, wide shot, diffused daylight"}}
+  ]
+}}
+""".strip()
+
+    @classmethod
+    def _user_prompt(cls, request: PromptRequest) -> str:
+        name = request.protagonist.display_name
+        return json.dumps({
+            "character_description_zh": cls._protect_text(
+                request.protagonist.description_zh, name
+            ),
+            "scenes": [
+                {
+                    "scene_id": scene.scene_id,
+                    "index": scene.index,
+                    "caption_zh": cls._protect_text(scene.caption_zh, name),
+                }
+                for scene in request.scenes
+            ],
+        }, ensure_ascii=False)
+
+    @staticmethod
+    def _restore_character_prompt(raw_prompt: Any, reference_mode: bool) -> str:
+        prompt = str(raw_prompt or "").strip()
+        if not prompt.startswith(PROTAGONIST_PLACEHOLDER + " "):
+            raise ValueError("英文人物提示词没有使用固定主角占位符。")
+        if prompt.count(PROTAGONIST_PLACEHOLDER) != 1:
+            raise ValueError("英文人物提示词中的主角占位符数量有误。")
+        if NO_CHARACTER_PLACEHOLDER in prompt:
+            raise ValueError("英文人物提示词不能使用无角色占位符。")
+
+        body = prompt[len(PROTAGONIST_PLACEHOLDER):].strip()
+        body = re.sub(r"\bimg\b\s*,?\s*", "", body, flags=re.IGNORECASE).strip()
+        if reference_mode:
+            return f"[{CHARACTER_TOKEN}] person img, {body}"
+        return f"[{CHARACTER_TOKEN}] {body}"
+
+    @staticmethod
+    def _restore_scene_prompt(raw_prompt: Any, source: ChineseScene) -> str:
+        prompt = str(raw_prompt or "").strip()
+        expected = (
+            NO_CHARACTER_PLACEHOLDER
+            if source.caption_zh.startswith("[NC]")
+            else PROTAGONIST_PLACEHOLDER
+        )
+        other = (
+            PROTAGONIST_PLACEHOLDER
+            if expected == NO_CHARACTER_PLACEHOLDER
+            else NO_CHARACTER_PLACEHOLDER
+        )
+        if not prompt.startswith(expected + " "):
+            raise ValueError(f"第 {source.index} 幅英文提示词的角色占位符不一致。")
+        if prompt.count(expected) != 1 or other in prompt:
+            raise ValueError(f"第 {source.index} 幅英文提示词的角色占位符数量有误。")
+        tag = "NC" if expected == NO_CHARACTER_PLACEHOLDER else CHARACTER_TOKEN
+        return prompt.replace(expected, f"[{tag}]", 1)
+
+    @classmethod
+    def _normalize_result(
+        cls, request: PromptRequest, payload: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        values = payload.get("scenes")
+        if not isinstance(values, list) or len(values) != len(request.scenes):
+            raise ValueError("DeepSeek 返回的中英文分镜数量不一致。")
+
+        scenes = []
+        for source, value in zip(request.scenes, values):
+            if not isinstance(value, dict):
+                raise ValueError(f"第 {source.index} 幅英文提示词格式有误。")
+            if value.get("scene_id") != source.scene_id or value.get("index") != source.index:
+                raise ValueError("DeepSeek 改变了分镜编号或顺序。")
+            scenes.append({
+                "scene_id": source.scene_id,
+                "index": source.index,
+                "caption_zh": source.caption_zh,
+                "prompt_en": cls._restore_scene_prompt(value.get("prompt_en"), source),
+            })
+
+        result = {
+            "character_prompt_en": cls._restore_character_prompt(
+                payload.get("character_prompt_en"), request.reference_mode
+            ),
+            "scenes": scenes,
+        }
+        return validate_prompt_result(request, result)
+
+    def convert_prompts(self, request: PromptRequest) -> Dict[str, Any]:
+        last_error = None
+        for _attempt in range(self.retries + 1):
+            try:
+                payload = self._request_json(
+                    self._system_prompt(),
+                    self._user_prompt(request),
+                    max_tokens=2400,
+                    temperature=0.2,
+                )
+                return self._normalize_result(request, payload)
+            except Exception as error:
+                last_error = error
+        raise RuntimeError("DeepSeek 未返回有效的英文提示词。") from last_error

@@ -88,6 +88,15 @@
 - 启动参数：`--storyboard-backend deepseek`；模型和地址分别读取 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`。
 - `tests/test_language_workflow.py` 使用假客户端验证 5 幅结果、JSON模式和空响应重试，不产生真实 API 费用。
 
+### 10. 接入 DeepSeek 英文提示词转换
+
+- `language_backends.py` 新增 `DeepSeekPromptBackend`，一次批量转换用户最终编辑的全部中文分镜。
+- 中文角色名在请求前替换为 `__PROTAGONIST__`，无主角标记替换为 `__NO_CHARACTER__`；返回后由程序恢复为 `[Protagonist]`、`[NC]`。
+- 英文人物描述、分镜数量、编号、顺序、中文原文、角色标记和中文残留均由现有契约校验。
+- 参考图模式由程序稳定加入 PhotoMaker 的 `person img` 触发词，不依赖模型自行决定。
+- `studio_server.py` 新增 `--prompt-backend deepseek`；图片后端仍可保持 `--backend mock`。
+- 自动测试使用假客户端覆盖角色名保护、`[NC]`、参考图触发词、顺序错误重试，不消耗 API 额度。
+
 ## 关键文件索引
 
 | 文件 | 主要职责 | 常用修改位置 |
@@ -146,6 +155,12 @@ $env:DEEPSEEK_API_KEY = "仅在本机终端设置，不要写入代码"
 $env:DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 $env:DEEPSEEK_MODEL = "deepseek-flash"
 python studio_server.py --backend mock --storyboard-backend deepseek
+```
+
+DeepSeek真实分镜和英文提示词 + 模拟图片：
+
+```powershell
+python studio_server.py --backend mock --storyboard-backend deepseek --prompt-backend deepseek
 ```
 
 真实低显存后端：
