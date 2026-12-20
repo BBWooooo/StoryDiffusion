@@ -79,6 +79,15 @@
 - 内部角色标记固定为 `[Protagonist]`，中文 `[角色名]` 由程序映射，禁止语言模型自行翻译角色名。
 - `tests/test_language_workflow.py`：覆盖数量、顺序、单一主角、角色标记与参考图 `img` 触发词。
 
+### 9. 接入 DeepSeek 中文分镜
+
+- `language_backends.py` 新增 `DeepSeekStoryboardBackend`，通过 OpenAI 兼容接口请求严格 JSON。
+- DeepSeek 根据故事节奏自动选择 4–6 幅；`language_contract.py` 继续校验数量、顺序和单主角标记。
+- 空内容、无效 JSON 或不合格分镜会自动重试一次；API Key 只读取 `DEEPSEEK_API_KEY` 环境变量。
+- `studio_server.py` 将分镜后端和提示词后端分离；当前仅分镜使用 DeepSeek，英文转换仍为 mock。
+- 启动参数：`--storyboard-backend deepseek`；模型和地址分别读取 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`。
+- `tests/test_language_workflow.py` 使用假客户端验证 5 幅结果、JSON模式和空响应重试，不产生真实 API 费用。
+
 ## 关键文件索引
 
 | 文件 | 主要职责 | 常用修改位置 |
@@ -128,6 +137,15 @@
 ```powershell
 cd story-studio
 python studio_server.py --backend mock
+```
+
+DeepSeek真实分镜 + 模拟图片：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "仅在本机终端设置，不要写入代码"
+$env:DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+$env:DEEPSEEK_MODEL = "deepseek-flash"
+python studio_server.py --backend mock --storyboard-backend deepseek
 ```
 
 真实低显存后端：

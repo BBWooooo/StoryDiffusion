@@ -1,11 +1,12 @@
 import pathlib
 import sys
 import unittest
+from types import SimpleNamespace
 
 STUDIO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(STUDIO_ROOT))
 
-from language_backends import MockLanguageBackend  # noqa: E402
+from language_backends import DeepSeekStoryboardBackend, MockLanguageBackend  # noqa: E402
 from language_contract import (  # noqa: E402
     CHARACTER_TOKEN,
     parse_prompt_request,
@@ -33,6 +34,36 @@ def scenes(count=4):
     ]
 
 
+def deepseek_response(scene_count=5):
+    import json
+
+    content = json.dumps({"scenes": scenes(scene_count)}, ensure_ascii=False)
+    return SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=content)
+    )])
+
+
+class FakeCompletions:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def fake_client(*responses):
+    completions = FakeCompletions(responses)
+    return SimpleNamespace(
+        chat=SimpleNamespace(completions=completions),
+        recorded_completions=completions,
+    )
+
+
 class LanguageWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.backend = MockLanguageBackend(delay=0)
@@ -51,6 +82,41 @@ class LanguageWorkflowTests(unittest.TestCase):
                     [scene.scene_id for scene in result],
                     [f"scene-{index}" for index in range(1, count + 1)],
                 )
+
+    def test_storyboard_count_can_be_chosen_automatically(self):
+        request = parse_storyboard_request({
+            "source_story": "小雨在森林里完成了一次冒险。",
+            "protagonist": protagonist(),
+        })
+        self.assertIsNone(request.desired_scene_count)
+        self.assertEqual(len(self.backend.create_storyboard(request)), 4)
+
+    def test_deepseek_storyboard_accepts_five_valid_scenes(self):
+        client = fake_client(deepseek_response(5))
+        backend = DeepSeekStoryboardBackend("test-key", client=client)
+        request = parse_storyboard_request({
+            "source_story": "小雨进入森林并完成了一次冒险。",
+            "protagonist": protagonist(),
+        })
+        result = backend.create_storyboard(request)
+        self.assertEqual(len(result), 5)
+        call = client.recorded_completions.calls[0]
+        self.assertEqual(call["model"], "deepseek-flash")
+        self.assertEqual(call["response_format"], {"type": "json_object"})
+        self.assertIn("4–6", call["messages"][0]["content"])
+
+    def test_deepseek_retries_one_blank_json_response(self):
+        blank = SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content="   ")
+        )])
+        client = fake_client(blank, deepseek_response(4))
+        backend = DeepSeekStoryboardBackend("test-key", client=client, retries=1)
+        request = parse_storyboard_request({
+            "source_story": "测试自动重试。",
+            "protagonist": protagonist(),
+        })
+        self.assertEqual(len(backend.create_storyboard(request)), 4)
+        self.assertEqual(len(client.recorded_completions.calls), 2)
 
     def test_prompt_contract_rejects_a_second_character_tag(self):
         invalid = scenes()

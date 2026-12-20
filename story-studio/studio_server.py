@@ -14,7 +14,7 @@ from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
 from generation_backends import GradioGenerationBackend, MockGenerationBackend
-from language_backends import MockLanguageBackend
+from language_backends import DeepSeekStoryboardBackend, MockLanguageBackend
 from language_contract import (
     parse_prompt_request,
     parse_storyboard_request,
@@ -68,29 +68,32 @@ async def _json_payload(http_request: Request):
         raise HTTPException(400, "请求内容必须是有效的 JSON。") from None
 
 
-def make_app(backend, language_backend=None) -> FastAPI:
-    language_backend = language_backend or MockLanguageBackend(delay=0)
+def make_app(backend, storyboard_backend=None, prompt_backend=None) -> FastAPI:
+    storyboard_backend = storyboard_backend or MockLanguageBackend(delay=0)
+    prompt_backend = prompt_backend or MockLanguageBackend(delay=0)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     generation_lock = threading.Lock()
-    language_lock = threading.Lock()
+    storyboard_lock = threading.Lock()
+    prompt_lock = threading.Lock()
 
     @app.get("/api/health")
     def health():
         return {
             "status": "ok",
             "generation_backend": backend.name,
-            "language_backend": language_backend.name,
+            "storyboard_backend": storyboard_backend.name,
+            "prompt_backend": prompt_backend.name,
         }
 
     @app.post("/api/storyboard")
     async def storyboard(http_request: Request):
-        if not language_lock.acquire(blocking=False):
-            raise HTTPException(409, "另一个语言处理任务正在运行，请稍后再试。")
+        if not storyboard_lock.acquire(blocking=False):
+            raise HTTPException(409, "另一个分镜任务正在运行，请稍后再试。")
         try:
             try:
                 request = parse_storyboard_request(await _json_payload(http_request))
                 raw_scenes = await run_in_threadpool(
-                    language_backend.create_storyboard, request
+                    storyboard_backend.create_storyboard, request
                 )
                 scenes = validate_storyboard_result(request, raw_scenes)
             except ValueError as error:
@@ -106,20 +109,20 @@ def make_app(backend, language_backend=None) -> FastAPI:
                 "source_story": request.source_story,
                 "protagonist": request.protagonist.as_dict(),
                 "scenes": [scene.as_dict() for scene in scenes],
-                "language_backend": language_backend.name,
+                "storyboard_backend": storyboard_backend.name,
             }
         finally:
-            language_lock.release()
+            storyboard_lock.release()
 
     @app.post("/api/prompts")
     async def prompts(http_request: Request):
-        if not language_lock.acquire(blocking=False):
-            raise HTTPException(409, "另一个语言处理任务正在运行，请稍后再试。")
+        if not prompt_lock.acquire(blocking=False):
+            raise HTTPException(409, "另一个提示词任务正在运行，请稍后再试。")
         try:
             try:
                 request = parse_prompt_request(await _json_payload(http_request))
                 raw_result = await run_in_threadpool(
-                    language_backend.convert_prompts, request
+                    prompt_backend.convert_prompts, request
                 )
                 result = validate_prompt_result(request, raw_result)
             except ValueError as error:
@@ -131,9 +134,9 @@ def make_app(backend, language_backend=None) -> FastAPI:
                 raise HTTPException(
                     502, "提示词转换服务暂时不可用，请在终端查看错误。"
                 ) from error
-            return {**result, "language_backend": language_backend.name}
+            return {**result, "prompt_backend": prompt_backend.name}
         finally:
-            language_lock.release()
+            prompt_lock.release()
 
     @app.post("/api/generate")
     async def generate(http_request: Request):
@@ -180,7 +183,19 @@ def _build_backend(options):
     )
 
 
-def _build_language_backend(options):
+def _build_storyboard_backend(options):
+    if options.storyboard_backend == "mock":
+        return MockLanguageBackend(delay=options.mock_language_delay)
+    return DeepSeekStoryboardBackend(
+        api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+        base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+        timeout=options.deepseek_timeout,
+    )
+
+
+def _build_prompt_backend(options):
+    # English conversion intentionally stays mocked in the current milestone.
     return MockLanguageBackend(delay=options.mock_language_delay)
 
 
@@ -202,15 +217,18 @@ if __name__ == "__main__":
     )
     cli.add_argument("--mock-delay", type=float, default=0.35)
     cli.add_argument(
-        "--language-backend",
-        choices=("mock",),
-        default="mock",
-        help="Language processing backend. A real API backend can be added later.",
+        "--storyboard-backend",
+        choices=("mock", "deepseek"),
+        default=os.getenv("STORYBOARD_BACKEND", "mock"),
+        help="Use mock or DeepSeek for Chinese storyboard creation.",
     )
     cli.add_argument("--mock-language-delay", type=float, default=0.15)
+    cli.add_argument("--deepseek-timeout", type=float, default=45.0)
     options = cli.parse_args()
-    uvicorn.run(
-        make_app(_build_backend(options), _build_language_backend(options)),
-        host=options.host,
-        port=options.port,
-    )
+    try:
+        storyboard_backend = _build_storyboard_backend(options)
+    except (ImportError, ValueError) as error:
+        cli.error(str(error))
+    uvicorn.run(make_app(
+        _build_backend(options), storyboard_backend, _build_prompt_backend(options)
+    ), host=options.host, port=options.port)

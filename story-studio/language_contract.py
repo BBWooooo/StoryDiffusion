@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import re
-from typing import Any, Dict, Mapping, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from story_contract import MAX_SCENES, MIN_SCENES
 
@@ -56,7 +56,7 @@ class ChineseScene:
 class StoryboardRequest:
     source_story: str
     protagonist: Protagonist
-    desired_scene_count: int
+    desired_scene_count: Optional[int]
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,9 @@ def parse_storyboard_request(payload: Any) -> StoryboardRequest:
         payload.get("source_story"), "故事原文", MAX_SOURCE_LENGTH
     )
     protagonist = parse_protagonist(payload.get("protagonist"))
-    raw_count = payload.get("desired_scene_count", MIN_SCENES)
+    raw_count = payload.get("desired_scene_count")
+    if raw_count is None:
+        return StoryboardRequest(source_story, protagonist, None)
     if isinstance(raw_count, bool):
         raise ValueError(f"分镜数量必须为 {MIN_SCENES}–{MAX_SCENES}。")
     try:
@@ -163,7 +165,10 @@ def validate_storyboard_result(
 ) -> Tuple[ChineseScene, ...]:
     values = [scene.as_dict() if isinstance(scene, ChineseScene) else scene for scene in scenes]
     parsed = parse_chinese_scenes(values, request.protagonist)
-    if len(parsed) != request.desired_scene_count:
+    if (
+        request.desired_scene_count is not None
+        and len(parsed) != request.desired_scene_count
+    ):
         raise ValueError("返回的中文分镜数量与请求数量不一致。")
     return parsed
 
