@@ -13,15 +13,9 @@
 ## 请求流程
 
 ```text
-web/index.html + web/studio.js
-            ↓ POST /api/generate
-       studio_server.py
-            ↓ 参数校验
-       story_contract.py
-            ↓
-  generation_backends.py
-      ├─ mock：返回本地示例图
-      └─ gradio：调用 127.0.0.1:7860/process_generation
+故事原文 → POST /api/storyboard → 4–6幅可编辑中文分镜
+中文分镜 → POST /api/prompts    → 固定角色标记的英文提示词
+英文提示 → POST /api/generate   → mock图片或StoryDiffusion
 ```
 
 ## 已完成修改记录
@@ -76,12 +70,23 @@ web/index.html + web/studio.js
 - `tests/test_frontend_contract.py`：检查前端参数与Python合同一致。
 - `tests/test_generation_backends.py`：检查mock返回数量和标题。
 
+### 8. 增加故事拆分与提示词转换工作流
+
+- `language_contract.py`：定义故事原文、单主角、4–6幅中文分镜及中英文一一对应契约。
+- `language_backends.py`：提供不依赖大模型的 `MockLanguageBackend`。
+- `studio_server.py`：新增 `POST /api/storyboard` 与 `POST /api/prompts`；原 `/api/generate` 保持图片生成职责。
+- `web/index.html`、`web/studio.js`：增加故事原文输入和“生成分镜”，中文分镜可编辑；生成插图前自动转换英文。
+- 内部角色标记固定为 `[Protagonist]`，中文 `[角色名]` 由程序映射，禁止语言模型自行翻译角色名。
+- `tests/test_language_workflow.py`：覆盖数量、顺序、单一主角、角色标记与参考图 `img` 触发词。
+
 ## 关键文件索引
 
 | 文件 | 主要职责 | 常用修改位置 |
 |---|---|---|
 | `story_contract.py` | 业务规则和参数合同 | `PARAMETERS`、`GenerationRequest`、`parse_generation_form()` |
 | `generation_backends.py` | 模拟/真实生成实现 | `MockGenerationBackend`、`GradioGenerationBackend` |
+| `language_contract.py` | 分镜与提示词数据合同 | `parse_storyboard_request()`、`parse_prompt_request()`、结果校验函数 |
+| `language_backends.py` | 故事拆分/提示词转换后端 | `MockLanguageBackend`；后续在此增加真实API实现 |
 | `studio_server.py` | FastAPI、上传、并发锁 | `_save_references()`、`make_app()`、`_build_backend()` |
 | `launch_backend.py` | 启动原低显存Gradio | `main()`、`launch_local()` |
 | `web/studio.js` | 表单、前端校验、生成和导出 | `beforeLayout`、`validateStory()`、表单 `submit` 事件 |

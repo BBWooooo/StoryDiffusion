@@ -38,6 +38,15 @@ class FrontendContractTests(unittest.TestCase):
             f"minScenes: {MIN_SCENES}, maxScenes: {MAX_SCENES}", self.source
         )
 
+    def test_frontend_uses_three_stage_api_workflow(self):
+        positions = [
+            self.source.index('postJson("/api/storyboard"'),
+            self.source.index('postJson("/api/prompts"'),
+            self.source.index('fetch("/api/generate"'),
+        ]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('token: "Protagonist"', self.source)
+
 
 if __name__ == "__main__":
     unittest.main()

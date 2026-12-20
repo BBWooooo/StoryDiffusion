@@ -11,6 +11,11 @@ const sampleArt = document.querySelector("#sample-art");
 const sampleCaptions = document.querySelector("#sample-captions");
 const generate = document.querySelector("#generate");
 const formError = document.querySelector("#form-error");
+const sourceStory = document.querySelector("#source-story");
+const storyScenes = document.querySelector("#story-scenes");
+const generateStoryboard = document.querySelector("#generate-storyboard");
+const storyboardStatus = document.querySelector("#storyboard-status");
+const storyboardError = document.querySelector("#storyboard-error");
 const exportDialog = document.querySelector("#export-dialog");
 const exportButton = document.querySelector("#confirm-export");
 const exportError = document.querySelector("#export-error");
@@ -35,6 +40,36 @@ function element(tag, props = {}) {
 function message(target, value = "") {
   target.textContent = value;
   target.hidden = !value;
+}
+
+async function postJson(url, payload, fallback) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const output = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof output.detail === "string" ? output.detail : fallback);
+  }
+  return output;
+}
+
+function parseCharacterDefinition(value) {
+  const lines = value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const match = /^\[([^\[\]]+)\]\s*(\S.*)$/.exec(lines[0] ?? "");
+  if (lines.length !== 1 || !match) {
+    throw new Error("请用「[角色名] 外观描述」定义且只定义一个主角。");
+  }
+  return { display_name: match[1], token: "Protagonist", description_zh: match[2] };
+}
+
+function chineseScenes(value) {
+  return value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map((caption_zh, offset) => ({
+    scene_id: "scene-" + (offset + 1),
+    index: offset + 1,
+    caption_zh
+  }));
 }
 
 function addParameter(container, { name, label, min, max, step, value, hint, random = false }) {
@@ -115,6 +150,35 @@ document.querySelector("#enable-reference").addEventListener("click", () => {
   files.click();
 });
 
+generateStoryboard.addEventListener("click", async () => {
+  message(storyboardError);
+  const previousStatus = storyboardStatus.textContent;
+  try {
+    const protagonist = parseCharacterDefinition(form.elements.character.value);
+    if (!sourceStory.value.trim()) throw new Error("请先填写故事原文。");
+    generateStoryboard.disabled = true;
+    generateStoryboard.textContent = "正在生成…";
+    storyboardStatus.textContent = "正在把故事拆分为中文分镜…";
+    const output = await postJson("/api/storyboard", {
+      source_story: sourceStory.value.trim(),
+      protagonist
+    }, "分镜服务暂不可用，请检查终端。");
+    if (!Array.isArray(output.scenes) || output.scenes.length < STORY_LIMITS.minScenes ||
+        output.scenes.length > STORY_LIMITS.maxScenes) {
+      throw new Error("分镜服务没有返回 4–6 幅有效分镜。");
+    }
+    storyScenes.value = output.scenes.map(scene => scene.caption_zh).join("\n");
+    storyboardStatus.textContent = "已生成 " + output.scenes.length + " 幅中文分镜，可以继续手动修改。";
+    storyScenes.focus();
+  } catch (error) {
+    storyboardStatus.textContent = previousStatus;
+    message(storyboardError, error instanceof TypeError ? "无法连接本地网页服务。" : error.message);
+  } finally {
+    generateStoryboard.textContent = "生成分镜";
+    generateStoryboard.disabled = false;
+  }
+});
+
 function validateStory(data) {
   const characters = data.get("character").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const tags = characters.map(line => /^\[([^\[\]]+)\]\s*\S/.exec(line)?.[1]);
@@ -134,10 +198,7 @@ function validateStory(data) {
     throw new Error("前 " + identity + " 幅作为参考帧，不能使用 [NC]。");
   }
   if (data.get("mode") === "reference") {
-    if (files.files.length !== characters.length) throw new Error("请按人物设定的顺序，每个角色上传一张参考图。");
-    if (characters.some(line => !/\bimg\b/.test(line.split("#")[0]))) {
-      throw new Error("参考图模式需要在人像描述中使用 PhotoMaker 触发词，例如「[小雨] girl img，黑色短发」。");
-    }
+    if (files.files.length !== 1) throw new Error("单主角参考图模式需要且只需要上传一张参考图。");
     if (Array.from(files.files).some(file => file.size > 10 * 1024 * 1024)) {
       throw new Error("每张参考图需小于 10 MB。");
     }
@@ -176,9 +237,25 @@ form.addEventListener("submit", async event => {
   try {
     validateStory(data);
     generate.disabled = true;
-    generate.textContent = "正在生成…";
-    previewCount.textContent = "正在生成插图…";
+    generate.textContent = "正在转换…";
+    previewCount.textContent = "正在把中文分镜转换为英文提示词…";
     preview.setAttribute("aria-busy", "true");
+    const protagonist = parseCharacterDefinition(form.elements.character.value);
+    const promptOutput = await postJson("/api/prompts", {
+      source_story: sourceStory.value.trim(),
+      protagonist,
+      scenes: chineseScenes(data.get("story")),
+      reference_mode: data.get("mode") === "reference"
+    }, "提示词转换服务暂不可用，请检查终端。");
+    if (!Array.isArray(promptOutput.scenes) || !promptOutput.character_prompt_en) {
+      throw new Error("提示词转换结果不完整。");
+    }
+    data.set("character", promptOutput.character_prompt_en);
+    data.set("story", promptOutput.scenes.map(scene =>
+      scene.prompt_en + " # " + scene.caption_zh.replaceAll("#", "＃")
+    ).join("\n"));
+    generate.textContent = "正在生成…";
+    previewCount.textContent = "英文提示词已就绪，正在生成插图…";
     const response = await fetch("/api/generate", { method: "POST", body: data });
     const output = await response.json().catch(() => ({}));
     if (!response.ok) {

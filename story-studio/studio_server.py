@@ -14,6 +14,13 @@ from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
 from generation_backends import GradioGenerationBackend, MockGenerationBackend
+from language_backends import MockLanguageBackend
+from language_contract import (
+    parse_prompt_request,
+    parse_storyboard_request,
+    validate_prompt_result,
+    validate_storyboard_result,
+)
 from story_contract import GenerationRequest, parse_generation_form
 
 ROOT = Path(__file__).resolve().parent
@@ -54,13 +61,79 @@ async def _save_references(
     return paths
 
 
-def make_app(backend) -> FastAPI:
+async def _json_payload(http_request: Request):
+    try:
+        return await http_request.json()
+    except Exception:
+        raise HTTPException(400, "请求内容必须是有效的 JSON。") from None
+
+
+def make_app(backend, language_backend=None) -> FastAPI:
+    language_backend = language_backend or MockLanguageBackend(delay=0)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     generation_lock = threading.Lock()
+    language_lock = threading.Lock()
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "generation_backend": backend.name}
+        return {
+            "status": "ok",
+            "generation_backend": backend.name,
+            "language_backend": language_backend.name,
+        }
+
+    @app.post("/api/storyboard")
+    async def storyboard(http_request: Request):
+        if not language_lock.acquire(blocking=False):
+            raise HTTPException(409, "另一个语言处理任务正在运行，请稍后再试。")
+        try:
+            try:
+                request = parse_storyboard_request(await _json_payload(http_request))
+                raw_scenes = await run_in_threadpool(
+                    language_backend.create_storyboard, request
+                )
+                scenes = validate_storyboard_result(request, raw_scenes)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from None
+            except HTTPException:
+                raise
+            except Exception as error:
+                log.exception("Storyboard request failed")
+                raise HTTPException(
+                    502, "分镜服务暂时不可用，请在终端查看错误。"
+                ) from error
+            return {
+                "source_story": request.source_story,
+                "protagonist": request.protagonist.as_dict(),
+                "scenes": [scene.as_dict() for scene in scenes],
+                "language_backend": language_backend.name,
+            }
+        finally:
+            language_lock.release()
+
+    @app.post("/api/prompts")
+    async def prompts(http_request: Request):
+        if not language_lock.acquire(blocking=False):
+            raise HTTPException(409, "另一个语言处理任务正在运行，请稍后再试。")
+        try:
+            try:
+                request = parse_prompt_request(await _json_payload(http_request))
+                raw_result = await run_in_threadpool(
+                    language_backend.convert_prompts, request
+                )
+                result = validate_prompt_result(request, raw_result)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from None
+            except HTTPException:
+                raise
+            except Exception as error:
+                log.exception("Prompt conversion request failed")
+                raise HTTPException(
+                    502, "提示词转换服务暂时不可用，请在终端查看错误。"
+                ) from error
+            return {**result, "language_backend": language_backend.name}
+        finally:
+            language_lock.release()
 
     @app.post("/api/generate")
     async def generate(http_request: Request):
@@ -107,6 +180,10 @@ def _build_backend(options):
     )
 
 
+def _build_language_backend(options):
+    return MockLanguageBackend(delay=options.mock_language_delay)
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -124,7 +201,16 @@ if __name__ == "__main__":
         help="Use gradio for the low-VRAM model or mock for GPU-free development.",
     )
     cli.add_argument("--mock-delay", type=float, default=0.35)
+    cli.add_argument(
+        "--language-backend",
+        choices=("mock",),
+        default="mock",
+        help="Language processing backend. A real API backend can be added later.",
+    )
+    cli.add_argument("--mock-language-delay", type=float, default=0.15)
     options = cli.parse_args()
     uvicorn.run(
-        make_app(_build_backend(options)), host=options.host, port=options.port
+        make_app(_build_backend(options), _build_language_backend(options)),
+        host=options.host,
+        port=options.port,
     )

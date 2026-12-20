@@ -67,6 +67,13 @@
               <textarea id="character" name="character" required maxlength="2000">[小雨] 黑色短发，黄色连帽雨衣，深绿色背包。</textarea>
             </label>
 
+            <label class="field" for="source-story">故事原文
+              <textarea class="story" id="source-story" required maxlength="5000" aria-describedby="storyboard-status">小雨独自走进森林，在溪边发现一只受伤的小鹿。她为小鹿包扎伤口，陪着它寻找回家的路，最后在夕阳下与小鹿告别。</textarea>
+            </label>
+            <button class="pill gold storyboard-action" id="generate-storyboard" type="button">生成分镜</button>
+            <p id="storyboard-status" class="workflow-status" role="status">Mock 模式会生成 4 幅可编辑中文分镜。</p>
+            <p id="storyboard-error" class="error" role="alert" hidden></p>
+
             <label class="field">负面提示词
               <textarea name="negative" maxlength="2000">bad anatomy, extra fingers, duplicate person, blurry, low quality, text, watermark</textarea>
             </label>
@@ -80,8 +87,8 @@
               </select>
             </label>
 
-            <label class="field">中文故事（每行代表一张图片）
-              <textarea class="story" name="story" required maxlength="10000">[小雨] 走进阳光斑驳的森林。
+            <label class="field" for="story-scenes">可编辑中文分镜（每行代表一张图片）
+              <textarea class="story" id="story-scenes" name="story" required maxlength="10000">[小雨] 走进阳光斑驳的森林。
 [小雨] 蹲在清澈的溪流边。
 [小雨] 踩着石头跨过溪流。
 [小雨] 走到草地上，回望森林。</textarea>

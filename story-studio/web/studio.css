@@ -145,6 +145,8 @@ textarea.story { min-height: 119px; }
 .topbar .pill, .reference-actions .pill { min-width: 132px; }
 .random { min-height: 30px; padding: 0 9px; font-size: 12px; }
 .generate { width: 100%; color: var(--ink); }
+.storyboard-action { justify-self: start; }
+.workflow-status { margin: -7px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
 
 .preview { display: grid; gap: 14px; }
 .preview-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
